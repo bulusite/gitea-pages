@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,8 +18,9 @@ const fakeToken = "test-token"
 
 // fakeGitea is an in-memory Gitea API stub for tests.
 type fakeGitea struct {
-	server       *httptest.Server
-	fileRequests atomic.Int32
+	server         *httptest.Server
+	fileRequests   atomic.Int32
+	branchRequests atomic.Int32
 }
 
 func newFakeGitea(t *testing.T) *fakeGitea {
@@ -28,19 +30,26 @@ func newFakeGitea(t *testing.T) *fakeGitea {
 	// Keyed by "{owner}/{repo}/{ref}/{path}";
 	// an empty ref models Gitea falling back to the repository default branch.
 	files := map[string]string{
-		"testorg/testrepo/gh-pages/index.html":        "<html>index</html>",
-		"testorg/testrepo/gh-pages/style.css":         "body {}",
-		"testorg/testrepo/gh-pages/assets/app.js":     "console.log('hello')",
-		"testorg/testrepo/gh-pages/subdir/index.html": "<html>subdir</html>",
-		"testorg/testrepo/gh-pages/data":              "raw data",
-		"testorg/testrepo/gh-pages/a b.html":          "<html>spaced</html>",
-		"testorg/testrepo/gh-pages/a?b/index.html":    "<html>query char</html>",
-		"testorg/testrepo//default-only.txt":          "default branch content",
-		"testorg/testrepo/dev/index.html":             "<html>dev index</html>",
-		"testorg/testrepo/dev/style.css":              "dev body {}",
-		"testorg/testrepo/dev/subdir/index.html":      "<html>dev subdir</html>",
-		"testorg/testrepo/gh-pages/dev/style.css":     "default branch dir",
+		"testorg/testrepo/gh-pages/index.html":         "<html>index</html>",
+		"testorg/testrepo/gh-pages/style.css":          "body {}",
+		"testorg/testrepo/gh-pages/assets/app.js":      "console.log('hello')",
+		"testorg/testrepo/gh-pages/subdir/index.html":  "<html>subdir</html>",
+		"testorg/testrepo/gh-pages/data":               "raw data",
+		"testorg/testrepo/gh-pages/a b.html":           "<html>spaced</html>",
+		"testorg/testrepo/gh-pages/a?b/index.html":     "<html>query char</html>",
+		"testorg/testrepo//default-only.txt":           "default branch content",
+		"testorg/testrepo/dev/index.html":              "<html>dev index</html>",
+		"testorg/testrepo/dev/style.css":               "dev body {}",
+		"testorg/testrepo/dev/subdir/index.html":       "<html>dev subdir</html>",
+		"testorg/testrepo/gh-pages/dev/style.css":      "default branch dir",
+		"testorg/testrepo/main/index.html":             "<html>main</html>",
+		"testorg/testrepo/main/style.css":              "main body {}",
+		"testorg/testrepo/release/1.2/index.html":      "<html>release 1.2</html>",
+		"testorg/testrepo/release/1.2/docs/index.html": "<html>release docs</html>",
+		"testorg/testrepo/release/2.0/rc/index.html":   "<html>release rc</html>",
 	}
+
+	branches := []string{"gh-pages", "dev", "main", "release/1.2", "release/2.0/rc"}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "token "+fakeToken {
@@ -48,30 +57,59 @@ func newFakeGitea(t *testing.T) *fakeGitea {
 			return
 		}
 
-		urlPath := r.URL.Path
-
-		// GET /api/v1/repos/{owner}/{repo}/media/{filepath}?ref={ref}
 		prefix := "/api/v1/repos/"
-		if strings.HasPrefix(urlPath, prefix) {
-			rest := urlPath[len(prefix):]
-			parts := strings.SplitN(rest, "/", 4) // [owner, repo, "media", filepath]
-			if len(parts) == 4 && parts[2] == "media" {
-				fg.fileRequests.Add(1)
-				ref := r.URL.Query().Get("ref")
-				key := fmt.Sprintf("%s/%s/%s/%s", parts[0], parts[1], ref, parts[3])
-				if content, ok := files[key]; ok {
-					_, _ = w.Write([]byte(content))
-					return
-				}
-			}
+		if !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
 		}
 
-		http.NotFound(w, r)
+		// [owner, repo, "media", filepath] or [owner, repo, "branches"]
+		parts := strings.SplitN(r.URL.Path[len(prefix):], "/", 4)
+
+		switch {
+		case len(parts) == 3 && parts[2] == "branches":
+			fg.serveBranches(w, r, parts, branches)
+		case len(parts) == 4 && parts[2] == "media":
+			fg.serveFile(w, r, parts, files)
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	t.Cleanup(server.Close)
 
 	fg.server = server
 	return fg
+}
+
+// serveBranches answers GET /api/v1/repos/{owner}/{repo}/branches?limit=&page=.
+func (f *fakeGitea) serveBranches(w http.ResponseWriter, r *http.Request, parts, branches []string) {
+	if parts[0] != "testorg" || parts[1] != "testrepo" {
+		http.NotFound(w, r)
+		return
+	}
+
+	f.branchRequests.Add(1)
+
+	names := make([]map[string]string, 0, len(branches))
+	if r.URL.Query().Get("page") == "1" {
+		for _, name := range branches {
+			names = append(names, map[string]string{"name": name})
+		}
+	}
+	_ = json.NewEncoder(w).Encode(names)
+}
+
+// serveFile answers GET /api/v1/repos/{owner}/{repo}/media/{filepath}?ref={ref}.
+func (f *fakeGitea) serveFile(w http.ResponseWriter, r *http.Request, parts []string, files map[string]string) {
+	f.fileRequests.Add(1)
+
+	key := fmt.Sprintf("%s/%s/%s/%s", parts[0], parts[1], r.URL.Query().Get("ref"), parts[3])
+	if content, ok := files[key]; ok {
+		_, _ = w.Write([]byte(content))
+		return
+	}
+
+	http.NotFound(w, r)
 }
 
 func (f *fakeGitea) newApp() *App {
@@ -83,12 +121,16 @@ func (f *fakeGitea) newApp() *App {
 	})
 }
 
-// newMultiBranchApp returns an app that also serves the given branches
-// under /{owner}/{repo}/{branch}/.
-func (f *fakeGitea) newMultiBranchApp(branches ...string) *App {
-	app := f.newApp()
-	app.config.MultiBranch = branches
-	return app
+// newMultiBranchApp returns an app that also serves branches matching the
+// given patterns under /{owner}/{repo}/{branch}/.
+func (f *fakeGitea) newMultiBranchApp(patterns ...string) *App {
+	return newApp(&config{
+		GiteaServer: f.server.URL,
+		GiteaToken:  fakeToken,
+		PagesBranch: "gh-pages",
+		MultiBranch: patterns,
+		Addr:        ":8000",
+	})
 }
 
 func TestNewApp(t *testing.T) {

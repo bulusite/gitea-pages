@@ -115,3 +115,13 @@ func TestLoadConfigMultiBranch(t *testing.T) {
 	assert.Equal(t, "master", cfg.PagesBranch)
 	assert.Equal(t, []string{"master", "dev"}, cfg.MultiBranch)
 }
+
+func TestLoadConfigInvalidBranchPattern(t *testing.T) {
+	t.Setenv("GITEA_PAGES_SERVER", "https://gitea.example.com")
+	t.Setenv("GITEA_PAGES_TOKEN", "test-token")
+	t.Setenv("GITEA_PAGES_MULTI_BRANCH", "[main,release/[")
+
+	_, err := loadConfig()
+
+	require.ErrorContains(t, err, "invalid GITEA_PAGES_MULTI_BRANCH pattern")
+}

@@ -3,16 +3,19 @@ package main
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/gobwas/glob"
 )
 
 type config struct {
 	GiteaServer string
 	GiteaToken  string
 	PagesBranch string
-	// MultiBranch lists branches served under /{owner}/{repo}/{branch}/.
+	// MultiBranch lists branch patterns served under /{owner}/{repo}/{branch}/.
 	// Empty keeps the single-branch behavior.
 	MultiBranch []string
 	Addr        string
@@ -34,6 +37,9 @@ func loadConfig() (*config, error) {
 	if cfg.GiteaToken == "" {
 		return nil, errors.New("GITEA_PAGES_TOKEN environment variable is required")
 	}
+	if _, err := compileBranchPatterns(cfg.MultiBranch); err != nil {
+		return nil, err
+	}
 
 	return cfg, nil
 }
@@ -52,4 +58,22 @@ func parseBranchList(raw string) []string {
 		}
 	}
 	return branches
+}
+
+// branchSeparator keeps "*" inside one branch name segment, as in Gitea
+// branch protection rules, where "**" is what crosses a slash.
+const branchSeparator = '/'
+
+// compileBranchPatterns compiles the branch patterns, which use the glob
+// syntax of Gitea branch protection rules and match a whole branch name.
+func compileBranchPatterns(patterns []string) ([]*glob.Pattern, error) {
+	compiled := make([]*glob.Pattern, 0, len(patterns))
+	for _, pattern := range patterns {
+		matcher, err := glob.Compile(pattern, branchSeparator)
+		if err != nil {
+			return nil, fmt.Errorf("invalid GITEA_PAGES_MULTI_BRANCH pattern %q: %w", pattern, err)
+		}
+		compiled = append(compiled, matcher)
+	}
+	return compiled, nil
 }

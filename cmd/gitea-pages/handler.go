@@ -25,7 +25,7 @@ func handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (app *App) handlePages(w http.ResponseWriter, r *http.Request) {
 	owner := r.PathValue("owner")
 	repo := r.PathValue("repo")
-	branch, rawPath, bareBranch := app.resolveTarget(r.PathValue("path"))
+	branch, rawPath, bareBranch := app.resolveTarget(r.Context(), owner, repo, r.PathValue("path"))
 
 	// "/{owner}/{repo}/{branch}" addresses the branch root → redirect to add the slash.
 	if bareBranch {
@@ -61,25 +61,65 @@ func (app *App) handlePages(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
 }
 
-// resolveTarget splits an optional leading branch segment from the request path.
-// The default pages branch keeps serving the path as is, so old URLs still work.
+// resolveTarget splits a leading branch from the request path.
+// Branch names may contain slashes, so the branch is the longest prefix of the
+// path that names an existing branch covered by a pattern. Paths that match no
+// branch stay on the default pages branch, so old URLs still work.
 // bareBranch reports a "/{owner}/{repo}/{branch}" request, which addresses the
 // branch root directory but lacks the trailing slash.
-func (app *App) resolveTarget(rawPath string) (branch, filePath string, bareBranch bool) {
+func (app *App) resolveTarget(ctx context.Context, owner, repo, rawPath string) (branch, filePath string, bareBranch bool) {
 	branch = app.config.PagesBranch
 
-	if len(app.config.MultiBranch) == 0 {
+	trimmed := strings.TrimSuffix(rawPath, "/")
+	if len(app.branchGlobs) == 0 || trimmed == "" || isDotSegment(owner) || isDotSegment(repo) {
 		return branch, rawPath, false
 	}
 
-	segment, rest, found := strings.Cut(rawPath, "/")
-	if !slices.Contains(app.config.MultiBranch, segment) {
+	branches, err := app.listBranches(ctx, owner, repo)
+	if err != nil {
+		slog.Warn("Failed to list branches from Gitea",
+			"owner", owner, "repo", repo, "error", err)
 		return branch, rawPath, false
 	}
-	if !found {
-		return segment, "", true
+
+	segments := strings.Split(trimmed, "/")
+	for i := len(segments); i > 0; i-- {
+		candidate := strings.Join(segments[:i], "/")
+		if !slices.Contains(branches, candidate) || !app.matchBranch(candidate, segments[:i]) {
+			continue
+		}
+
+		rest := strings.Join(segments[i:], "/")
+		switch {
+		case rest != "":
+			if strings.HasSuffix(rawPath, "/") {
+				rest += "/"
+			}
+			return candidate, rest, false
+		case strings.HasSuffix(rawPath, "/"):
+			return candidate, "", false
+		default:
+			return candidate, "", true
+		}
 	}
-	return segment, rest, false
+
+	return branch, rawPath, false
+}
+
+// matchBranch reports whether the candidate, split into segments, is covered
+// by a configured pattern.
+func (app *App) matchBranch(candidate string, segments []string) bool {
+	for _, segment := range segments {
+		if segment == "" || isDotSegment(segment) {
+			return false
+		}
+	}
+	for _, matcher := range app.branchGlobs {
+		if matcher.Match(candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func writeContent(w http.ResponseWriter, filePath string, content []byte) {

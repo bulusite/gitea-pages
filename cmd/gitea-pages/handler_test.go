@@ -375,3 +375,132 @@ func TestHandlePagesMultiBranchShadowsDefaultPath(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlePagesBranchPatterns(t *testing.T) {
+	tests := []struct {
+		name       string
+		patterns   []string
+		path       string
+		wantStatus int
+		wantBody   string
+		wantHeader map[string]string
+	}{
+		{
+			name:       "single star matches a one-segment branch",
+			patterns:   []string{"*"},
+			path:       "/testorg/testrepo/main/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "main body {}",
+		},
+		{
+			name:       "single star does not cross a slash",
+			patterns:   []string{"*"},
+			path:       "/testorg/testrepo/release/1.2/index.html",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "double star matches a branch with slashes",
+			patterns:   []string{"main", "release/**"},
+			path:       "/testorg/testrepo/release/1.2/index.html",
+			wantStatus: http.StatusOK,
+			wantBody:   "<html>release 1.2</html>",
+		},
+		{
+			name:       "longest existing branch wins",
+			patterns:   []string{"release/**"},
+			path:       "/testorg/testrepo/release/2.0/rc/index.html",
+			wantStatus: http.StatusOK,
+			wantBody:   "<html>release rc</html>",
+		},
+		{
+			name:       "serves directory below a slash branch",
+			patterns:   []string{"release/**"},
+			path:       "/testorg/testrepo/release/1.2/docs/",
+			wantStatus: http.StatusOK,
+			wantBody:   "<html>release docs</html>",
+		},
+		{
+			name:       "redirects bare slash branch",
+			patterns:   []string{"release/**"},
+			path:       "/testorg/testrepo/release/1.2",
+			wantStatus: http.StatusMovedPermanently,
+			wantHeader: map[string]string{"Location": "/testorg/testrepo/release/1.2/"},
+		},
+		{
+			name:       "unmatched path stays on the default branch",
+			patterns:   []string{"release/**"},
+			path:       "/testorg/testrepo/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "body {}",
+		},
+		{
+			name:       "existing branch outside the patterns is not served",
+			patterns:   []string{"main"},
+			path:       "/testorg/testrepo/dev/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "default branch dir",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := newFakeGitea(t).newMultiBranchApp(tt.patterns...).newServer()
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, http.NoBody)
+			rec := httptest.NewRecorder()
+			server.Handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			if tt.wantBody != "" {
+				assert.Equal(t, tt.wantBody, rec.Body.String())
+			}
+			for k, v := range tt.wantHeader {
+				assert.Equal(t, v, rec.Header().Get(k))
+			}
+		})
+	}
+}
+
+// The branch list is fetched once per repository and cache TTL.
+func TestHandlePagesBranchListCached(t *testing.T) {
+	fg := newFakeGitea(t)
+	server := fg.newMultiBranchApp("main").newServer()
+
+	for range 3 {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/testorg/testrepo/main/style.css", http.NoBody)
+		rec := httptest.NewRecorder()
+		server.Handler.ServeHTTP(rec, req)
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, "main body {}", rec.Body.String())
+	}
+
+	assert.Equal(t, int32(1), fg.branchRequests.Load())
+}
+
+// A dot segment in owner or repo must not reach the branch listing.
+func TestHandlePagesBranchListDotSegments(t *testing.T) {
+	fg := newFakeGitea(t)
+	server := fg.newMultiBranchApp("**").newServer()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/%2e%2e/repos/testrepo/index.html", http.NoBody)
+	rec := httptest.NewRecorder()
+	server.Handler.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Zero(t, fg.branchRequests.Load())
+	assert.Zero(t, fg.fileRequests.Load())
+}
+
+// A failing branch listing keeps the default branch serving.
+func TestHandlePagesBranchListFailure(t *testing.T) {
+	fg := newFakeGitea(t)
+	app := fg.newMultiBranchApp("**")
+	app.config.GiteaToken = "wrong-token"
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/testorg/testrepo/style.css", http.NoBody)
+	rec := httptest.NewRecorder()
+	app.newServer().Handler.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
