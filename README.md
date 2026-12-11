@@ -15,7 +15,30 @@
 docker pull ghcr.io/bulusite/gitea-pages:latest
 ```
 
-Compose 参考见 [`compose.dev.yml`](compose.dev.yml)。
+Compose 示例，token 放在同目录的 `.env` 里（`GITEA_PAGES_TOKEN=你的只读token`）：
+
+```yml
+services:
+  gitea-pages:
+    image: ghcr.io/bulusite/gitea-pages:latest
+    container_name: gitea-pages
+    restart: unless-stopped
+    ports:
+      - "43001:8000"
+    environment:
+      TZ: Asia/Shanghai
+      GITEA_PAGES_SERVER: http://gitea.example.com
+      GITEA_PAGES_TOKEN: ${GITEA_PAGES_TOKEN}
+      GITEA_PAGES_BRANCH: master
+      # GITEA_PAGES_MULTI_BRANCH: main, dev, release/**
+      GITEA_PAGES_MULTI_BRANCH: "*"
+      GITEA_PAGES_ADDR: ":8000"
+```
+
+- `ports` 左边是宿主机端口，右边必须和 `GITEA_PAGES_ADDR` 一致。
+- `GITEA_PAGES_MULTI_BRANCH` 的值以 `*` 开头或带方括号时必须加引号。
+
+本地构建参考见 [`compose.dev.yml`](compose.dev.yml)。
 
 ## 配置
 
@@ -33,16 +56,29 @@ Compose 参考见 [`compose.dev.yml`](compose.dev.yml)。
 
 ### 同时服务多个分支
 
-`GITEA_PAGES_MULTI_BRANCH` 列出通过 `/{owner}/{repo}/{branch}/` 提供的分支模式，
-带不带方括号都可以：`[main,release/**]` 或 `main,release/**`。
+默认情况下 gitea-pages 只提供一个分支（`GITEA_PAGES_BRANCH`）。开启多分支后，
+同一个仓库的多个分支可以同时对外提供页面：默认分支走原来的地址，其余分支按分支名访问，
+适合把正式版和预览版一起发布。
+
+`GITEA_PAGES_MULTI_BRANCH` 用逗号列出要额外提供的分支模式，带不带方括号都可以：
 
 ```yml
 environment:
   GITEA_PAGES_BRANCH: master
-  GITEA_PAGES_MULTI_BRANCH: "[main,release/**]"
+  GITEA_PAGES_MULTI_BRANCH: main, release/**
 ```
 
-值要加引号：不加引号的 `[main,dev]` 会被 YAML 解析成数组，而 Compose 要求字符串。
+| 地址                                         | 提供                           |
+| -------------------------------------------- | ------------------------------ |
+| `http://127.0.0.1:8000/myorg/myrepo/`        | `GITEA_PAGES_BRANCH`，地址不变 |
+| `http://127.0.0.1:8000/myorg/myrepo/master/` | `master` 分支                  |
+| `http://127.0.0.1:8000/myorg/myrepo/dev/`    | `dev` 分支                     |
+
+上表假设模式里列了 `master` 和 `dev`；用 `main, release/**` 时同理，把地址里的分支名换成对应分支即可，
+例如 `release/1.2`。把 `myorg/myrepo` 换成你的仓库路径。
+
+值以 `*` 开头（例如只写 `*`）或带方括号时必须加引号，否则 YAML 会把它当成别名或数组；
+`main, release/**` 这种以普通字符开头的写法不用加引号。
 
 模式使用 Gitea 分支保护规则的 [glob 语法](https://github.com/gobwas/glob)，匹配整个分支名：
 
@@ -50,12 +86,6 @@ environment:
 - `*` 匹配所有不含斜杠的分支名，例如 `dev`、`main`，但不包括 `release/1.2`。
 - `**` 匹配所有分支名，包括带斜杠的。
 - 模式写错会导致启动失败。
-
-| 请求                                    | 提供                 |
-| --------------------------------------- | -------------------- |
-| `/myorg/myrepo/assets/style.css`        | `GITEA_PAGES_BRANCH` |
-| `/myorg/myrepo/master/assets/style.css` | `master` 分支        |
-| `/myorg/myrepo/release/1.2/index.html`  | `release/1.2` 分支   |
 
 - 分支取请求路径中最长的、既是仓库里真实存在的分支又命中模式的前缀，因此带斜杠的分支名也能用。
 - 没有命中任何分支的路径仍走 `GITEA_PAGES_BRANCH`，已有 URL 不受影响。

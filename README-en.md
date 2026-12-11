@@ -15,7 +15,30 @@
 docker pull ghcr.io/bulusite/gitea-pages:latest
 ```
 
-See [`compose.dev.yml`](compose.dev.yml) for a Compose reference.
+Compose example, with the token in a `.env` file next to it (`GITEA_PAGES_TOKEN=your-read-token`):
+
+```yml
+services:
+  gitea-pages:
+    image: ghcr.io/bulusite/gitea-pages:latest
+    container_name: gitea-pages
+    restart: unless-stopped
+    ports:
+      - "43001:8000"
+    environment:
+      TZ: Asia/Shanghai
+      GITEA_PAGES_SERVER: http://gitea.example.com
+      GITEA_PAGES_TOKEN: ${GITEA_PAGES_TOKEN}
+      GITEA_PAGES_BRANCH: master
+      GITEA_PAGES_MULTI_BRANCH: "*"
+      # GITEA_PAGES_MULTI_BRANCH: main, release/**
+      GITEA_PAGES_ADDR: ":8000"
+```
+
+- The left side of `ports` is the host port, the right side must match `GITEA_PAGES_ADDR`.
+- Quote `GITEA_PAGES_MULTI_BRANCH` when it starts with `*` or uses brackets.
+
+See [`compose.dev.yml`](compose.dev.yml) for a local build reference.
 
 ## Configuration
 
@@ -33,16 +56,33 @@ See [`compose.dev.yml`](compose.dev.yml) for a Compose reference.
 
 ### Serving several branches
 
-`GITEA_PAGES_MULTI_BRANCH` lists branch patterns served under `/{owner}/{repo}/{branch}/`,
-with or without brackets: `[main,release/**]` or `main,release/**`.
+By default gitea-pages serves a single branch (`GITEA_PAGES_BRANCH`). With several
+branches enabled, one repository can serve pages from many branches at once: the default
+branch keeps its URLs, and every other branch is reached by name, which suits publishing
+a stable version and previews side by side.
+
+`GITEA_PAGES_MULTI_BRANCH` lists the branch patterns to serve, separated by commas,
+with or without brackets:
 
 ```yml
 environment:
   GITEA_PAGES_BRANCH: master
-  GITEA_PAGES_MULTI_BRANCH: "[main,release/**]"
+  GITEA_PAGES_MULTI_BRANCH: main, release/**
 ```
 
-Quote the value: an unquoted `[main,dev]` is a YAML sequence, and Compose expects a string.
+| Address                                      | Serves                              |
+| -------------------------------------------- | ----------------------------------- |
+| `http://127.0.0.1:8000/myorg/myrepo/`        | `GITEA_PAGES_BRANCH`, URL unchanged |
+| `http://127.0.0.1:8000/myorg/myrepo/master/` | branch `master`                     |
+| `http://127.0.0.1:8000/myorg/myrepo/dev/`    | branch `dev`                        |
+
+The table assumes the patterns list `master` and `dev`; with `main, release/**` it works the same
+way, the branch name in the address is just the one you want, for example `release/1.2`.
+Replace `myorg/myrepo` with your own repository path.
+
+Quote the value when it starts with `*` (for example a bare `*`) or uses brackets,
+otherwise YAML reads it as an alias or a sequence. A value starting with a plain
+character, such as `main, release/**`, needs no quotes.
 
 Patterns use the [glob syntax](https://github.com/gobwas/glob) of Gitea branch protection rules
 and match a whole branch name:
@@ -51,12 +91,6 @@ and match a whole branch name:
 - `*` matches any branch name without a slash, so `dev` and `main` but not `release/1.2`.
 - `**` matches any branch name, slashes included.
 - An invalid pattern fails startup.
-
-| Request                                 | Serves               |
-| --------------------------------------- | -------------------- |
-| `/myorg/myrepo/assets/style.css`        | `GITEA_PAGES_BRANCH` |
-| `/myorg/myrepo/master/assets/style.css` | branch `master`      |
-| `/myorg/myrepo/release/1.2/index.html`  | branch `release/1.2` |
 
 - The branch is the longest prefix of the request path that names an existing branch of the
   repository and matches a pattern, so branch names containing slashes work.
