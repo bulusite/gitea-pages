@@ -45,7 +45,7 @@ func parseBranchList(raw string) []string {
 	raw = strings.TrimSuffix(raw, "]")
 
 	var branches []string
-	for _, branch := range strings.Split(raw, ",") {
+	for branch := range strings.SplitSeq(raw, ",") {
 		branch = strings.Trim(strings.TrimSpace(branch), `"'`)
 		if branch != "" && !slices.Contains(branches, branch) {
 			branches = append(branches, branch)
