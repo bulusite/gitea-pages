@@ -92,6 +92,7 @@ func TestParseBranchList(t *testing.T) {
 		{name: "single", raw: "master", want: []string{"master"}},
 		{name: "comma separated", raw: "master,dev", want: []string{"master", "dev"}},
 		{name: "bracketed", raw: "[master,dev,xxx]", want: []string{"master", "dev", "xxx"}},
+		{name: "unbracketed with spaces", raw: "main, release/**", want: []string{"main", "release/**"}},
 		{name: "spaces and quotes", raw: ` ["master", 'dev' ] `, want: []string{"master", "dev"}},
 		{name: "deduplicates and drops empties", raw: "[master,,dev,master]", want: []string{"master", "dev"}},
 	}
