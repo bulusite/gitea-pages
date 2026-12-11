@@ -12,7 +12,7 @@
 ## Installation
 
 ```sh
-docker pull ghcr.io/deadnews/gitea-pages
+docker pull ghcr.io/bulusite/gitea-pages:latest
 ```
 
 See [`compose.dev.yml`](compose.dev.yml) for a Compose reference.

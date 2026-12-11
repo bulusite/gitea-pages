@@ -12,7 +12,7 @@
 ## 安装
 
 ```sh
-docker pull ghcr.io/deadnews/gitea-pages
+docker pull ghcr.io/bulusite/gitea-pages:latest
 ```
 
 Compose 参考见 [`compose.dev.yml`](compose.dev.yml)。
