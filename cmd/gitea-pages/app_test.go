@@ -36,6 +36,10 @@ func newFakeGitea(t *testing.T) *fakeGitea {
 		"testorg/testrepo/gh-pages/a b.html":          "<html>spaced</html>",
 		"testorg/testrepo/gh-pages/a?b/index.html":    "<html>query char</html>",
 		"testorg/testrepo//default-only.txt":          "default branch content",
+		"testorg/testrepo/dev/index.html":             "<html>dev index</html>",
+		"testorg/testrepo/dev/style.css":              "dev body {}",
+		"testorg/testrepo/dev/subdir/index.html":      "<html>dev subdir</html>",
+		"testorg/testrepo/gh-pages/dev/style.css":     "default branch dir",
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +81,14 @@ func (f *fakeGitea) newApp() *App {
 		PagesBranch: "gh-pages",
 		Addr:        ":8000",
 	})
+}
+
+// newMultiBranchApp returns an app that also serves the given branches
+// under /{owner}/{repo}/{branch}/.
+func (f *fakeGitea) newMultiBranchApp(branches ...string) *App {
+	app := f.newApp()
+	app.config.MultiBranch = branches
+	return app
 }
 
 func TestNewApp(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -24,7 +25,18 @@ func handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (app *App) handlePages(w http.ResponseWriter, r *http.Request) {
 	owner := r.PathValue("owner")
 	repo := r.PathValue("repo")
-	rawPath := r.PathValue("path")
+	branch, rawPath, bareBranch := app.resolveTarget(r.PathValue("path"))
+
+	// "/{owner}/{repo}/{branch}" addresses the branch root → redirect to add the slash.
+	if bareBranch {
+		if _, ok := app.getFile(r.Context(), owner, repo, branch, "index.html"); ok {
+			dir := r.URL.EscapedPath() + "/"
+			http.Redirect(w, r, dir, http.StatusMovedPermanently) //nolint:gosec // G710
+			return
+		}
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+		return
+	}
 
 	// Directory requests (root or trailing slash) serve index.html.
 	isDir := rawPath == "" || strings.HasSuffix(rawPath, "/")
@@ -32,14 +44,14 @@ func (app *App) handlePages(w http.ResponseWriter, r *http.Request) {
 	if isDir {
 		filePath += "index.html"
 	}
-	if content, ok := app.getFile(r.Context(), owner, repo, filePath); ok {
+	if content, ok := app.getFile(r.Context(), owner, repo, branch, filePath); ok {
 		writeContent(w, filePath, content)
 		return
 	}
 
 	// Directory without trailing slash → redirect if its index.html exists.
 	if !isDir {
-		if _, ok := app.getFile(r.Context(), owner, repo, rawPath+"/index.html"); ok {
+		if _, ok := app.getFile(r.Context(), owner, repo, branch, rawPath+"/index.html"); ok {
 			dir := r.URL.EscapedPath() + "/"
 			http.Redirect(w, r, dir, http.StatusMovedPermanently) //nolint:gosec // G710
 			return
@@ -47,6 +59,27 @@ func (app *App) handlePages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+}
+
+// resolveTarget splits an optional leading branch segment from the request path.
+// The default pages branch keeps serving the path as is, so old URLs still work.
+// bareBranch reports a "/{owner}/{repo}/{branch}" request, which addresses the
+// branch root directory but lacks the trailing slash.
+func (app *App) resolveTarget(rawPath string) (branch, filePath string, bareBranch bool) {
+	branch = app.config.PagesBranch
+
+	if len(app.config.MultiBranch) == 0 {
+		return branch, rawPath, false
+	}
+
+	segment, rest, found := strings.Cut(rawPath, "/")
+	if !slices.Contains(app.config.MultiBranch, segment) {
+		return branch, rawPath, false
+	}
+	if !found {
+		return segment, "", true
+	}
+	return segment, rest, false
 }
 
 func writeContent(w http.ResponseWriter, filePath string, content []byte) {
@@ -60,19 +93,19 @@ func writeContent(w http.ResponseWriter, filePath string, content []byte) {
 	}
 }
 
-func (app *App) getFile(ctx context.Context, owner, repo, filePath string) ([]byte, bool) {
-	content, err := app.fetchFile(ctx, owner, repo, filePath)
+func (app *App) getFile(ctx context.Context, owner, repo, branch, filePath string) ([]byte, bool) {
+	content, err := app.fetchFile(ctx, owner, repo, branch, filePath)
 	if err != nil {
 		if !errors.Is(err, errNotFound) {
 			slog.Warn("Failed to fetch from Gitea",
-				"owner", owner, "repo", repo, "path", filePath, "error", err)
+				"owner", owner, "repo", repo, "branch", branch, "path", filePath, "error", err)
 		}
 		return nil, false
 	}
 	return content, true
 }
 
-func (app *App) fetchFile(ctx context.Context, owner, repo, filePath string) ([]byte, error) {
+func (app *App) fetchFile(ctx context.Context, owner, repo, branch, filePath string) ([]byte, error) {
 	escaped, ok := escapeFilePath(filePath)
 	if !ok || isDotSegment(owner) || isDotSegment(repo) {
 		return nil, errNotFound
@@ -81,7 +114,7 @@ func (app *App) fetchFile(ctx context.Context, owner, repo, filePath string) ([]
 	// The media endpoint resolves LFS pointers, the raw one returns them as is.
 	fileURL := fmt.Sprintf("%s/repos/%s/%s/media/%s?ref=%s", app.apiURL,
 		url.PathEscape(owner), url.PathEscape(repo), escaped,
-		url.QueryEscape(app.config.PagesBranch))
+		url.QueryEscape(branch))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, http.NoBody) //nolint:gosec // G704
 	if err != nil {

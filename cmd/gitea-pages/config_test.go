@@ -80,3 +80,38 @@ func TestLoadConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestParseBranchList(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want []string
+	}{
+		{name: "empty", raw: "", want: nil},
+		{name: "blank", raw: "  ", want: nil},
+		{name: "single", raw: "master", want: []string{"master"}},
+		{name: "comma separated", raw: "master,dev", want: []string{"master", "dev"}},
+		{name: "bracketed", raw: "[master,dev,xxx]", want: []string{"master", "dev", "xxx"}},
+		{name: "spaces and quotes", raw: ` ["master", 'dev' ] `, want: []string{"master", "dev"}},
+		{name: "deduplicates and drops empties", raw: "[master,,dev,master]", want: []string{"master", "dev"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, parseBranchList(tt.raw))
+		})
+	}
+}
+
+func TestLoadConfigMultiBranch(t *testing.T) {
+	t.Setenv("GITEA_PAGES_SERVER", "https://gitea.example.com")
+	t.Setenv("GITEA_PAGES_TOKEN", "test-token")
+	t.Setenv("GITEA_PAGES_BRANCH", "master")
+	t.Setenv("GITEA_PAGES_MULTI_BRANCH", "[master,dev]")
+
+	cfg, err := loadConfig()
+	require.NoError(t, err)
+
+	assert.Equal(t, "master", cfg.PagesBranch)
+	assert.Equal(t, []string{"master", "dev"}, cfg.MultiBranch)
+}

@@ -251,3 +251,127 @@ func TestHandleRepoRedirect(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlePagesMultiBranch(t *testing.T) {
+	app := newFakeGitea(t).newMultiBranchApp("gh-pages", "dev")
+	server := app.newServer()
+
+	tests := []struct {
+		name       string
+		path       string
+		wantStatus int
+		wantBody   string
+		wantHeader map[string]string
+	}{
+		{
+			name:       "serves branch root index.html",
+			path:       "/testorg/testrepo/dev/",
+			wantStatus: http.StatusOK,
+			wantBody:   "<html>dev index</html>",
+		},
+		{
+			name:       "serves file from branch",
+			path:       "/testorg/testrepo/dev/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "dev body {}",
+		},
+		{
+			name:       "serves nested file from branch",
+			path:       "/testorg/testrepo/dev/subdir/",
+			wantStatus: http.StatusOK,
+			wantBody:   "<html>dev subdir</html>",
+		},
+		{
+			name:       "redirects bare branch to trailing slash",
+			path:       "/testorg/testrepo/dev",
+			wantStatus: http.StatusMovedPermanently,
+			wantHeader: map[string]string{"Location": "/testorg/testrepo/dev/"},
+		},
+		{
+			name:       "redirects branch directory without trailing slash",
+			path:       "/testorg/testrepo/dev/subdir",
+			wantStatus: http.StatusMovedPermanently,
+			wantHeader: map[string]string{"Location": "/testorg/testrepo/dev/subdir/"},
+		},
+		{
+			name:       "serves default branch by name",
+			path:       "/testorg/testrepo/gh-pages/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "body {}",
+		},
+		{
+			name:       "keeps serving default branch without branch prefix",
+			path:       "/testorg/testrepo/style.css",
+			wantStatus: http.StatusOK,
+			wantBody:   "body {}",
+		},
+		{
+			name:       "returns 404 for missing file in branch",
+			path:       "/testorg/testrepo/dev/missing.txt",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "returns 404 for unlisted branch prefix",
+			path:       "/testorg/testrepo/other/style.css",
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "returns 404 for missing bare branch",
+			path:       "/testorg/testrepo/dev2",
+			wantStatus: http.StatusNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, http.NoBody)
+
+			rec := httptest.NewRecorder()
+			server.Handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			if tt.wantBody != "" {
+				assert.Equal(t, tt.wantBody, rec.Body.String())
+			}
+			for k, v := range tt.wantHeader {
+				assert.Equal(t, v, rec.Header().Get(k))
+			}
+		})
+	}
+}
+
+// A listed branch wins over a same-named directory of the default branch.
+func TestHandlePagesMultiBranchShadowsDefaultPath(t *testing.T) {
+	fg := newFakeGitea(t)
+
+	tests := []struct {
+		name       string
+		app        *App
+		wantStatus int
+		wantBody   string
+	}{
+		{
+			name:       "branch prefix wins when listed",
+			app:        fg.newMultiBranchApp("dev"),
+			wantStatus: http.StatusOK,
+			wantBody:   "dev body {}",
+		},
+		{
+			name:       "same path stays on the default branch when unlisted",
+			app:        fg.newApp(),
+			wantStatus: http.StatusOK,
+			wantBody:   "default branch dir",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/testorg/testrepo/dev/style.css", http.NoBody)
+			rec := httptest.NewRecorder()
+			tt.app.newServer().Handler.ServeHTTP(rec, req)
+
+			assert.Equal(t, tt.wantStatus, rec.Code)
+			assert.Equal(t, tt.wantBody, rec.Body.String())
+		})
+	}
+}

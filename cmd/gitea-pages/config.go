@@ -4,12 +4,17 @@ import (
 	"cmp"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 )
 
 type config struct {
 	GiteaServer string
 	GiteaToken  string
 	PagesBranch string
+	// MultiBranch lists branches served under /{owner}/{repo}/{branch}/.
+	// Empty keeps the single-branch behavior.
+	MultiBranch []string
 	Addr        string
 }
 
@@ -19,6 +24,7 @@ func loadConfig() (*config, error) {
 		GiteaServer: os.Getenv("GITEA_PAGES_SERVER"),
 		GiteaToken:  os.Getenv("GITEA_PAGES_TOKEN"),
 		PagesBranch: cmp.Or(os.Getenv("GITEA_PAGES_BRANCH"), "gh-pages"),
+		MultiBranch: parseBranchList(os.Getenv("GITEA_PAGES_MULTI_BRANCH")),
 		Addr:        cmp.Or(os.Getenv("GITEA_PAGES_ADDR"), ":8000"),
 	}
 
@@ -30,4 +36,20 @@ func loadConfig() (*config, error) {
 	}
 
 	return cfg, nil
+}
+
+// parseBranchList parses a branch list from "[master,dev]" or "master, dev".
+func parseBranchList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimPrefix(raw, "[")
+	raw = strings.TrimSuffix(raw, "]")
+
+	var branches []string
+	for _, branch := range strings.Split(raw, ",") {
+		branch = strings.Trim(strings.TrimSpace(branch), `"'`)
+		if branch != "" && !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	return branches
 }
